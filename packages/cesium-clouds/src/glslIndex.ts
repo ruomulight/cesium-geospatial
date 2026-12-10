@@ -44,6 +44,11 @@ import _shadowResolveVert from './glsl/shadowResolve.vert?raw'
 import _turbulenceFrag from './glsl/turbulence.frag?raw'
 import _weatherBakeFrag from './glsl/weatherBake.frag?raw'
 
+// 运行时材质按整行改写部分 GLSL 源，统一 Windows checkout 中的 CRLF。
+function normalizeShaderLineEndings(source: string): string {
+  return source.replace(/\r\n/g, '\n')
+}
+
 export const glslIndex = {
   // —— Three chunk 兼容桩 ——
   compatCommon: _compatCommon,
@@ -58,7 +63,7 @@ export const glslIndex = {
   // —— clouds 本地库（include 目标，顶层 key = include 名）——
   catmullRomSampling: _catmullRomSampling,
   clouds: _clouds,
-  parameters: _parameters,
+  parameters: normalizeShaderLineEndings(_parameters),
   perlin: _perlin,
   structuredSampling: _structuredSampling,
   tileableNoise: _tileableNoise,
@@ -68,15 +73,15 @@ export const glslIndex = {
   // —— clouds entry shader（compile test / 运行时 assembler 直接读）——
   cloudShapeFrag: _cloudShapeFrag,
   cloudShapeDetailFrag: _cloudShapeDetailFrag,
-  cloudsFrag: _cloudsFrag,
+  cloudsFrag: normalizeShaderLineEndings(_cloudsFrag),
   cloudsVert: _cloudsVert,
   cloudsEffectFrag: _cloudsEffectFrag,
-  cloudsResolveFrag: _cloudsResolveFrag,
+  cloudsResolveFrag: normalizeShaderLineEndings(_cloudsResolveFrag),
   cloudsResolveVert: _cloudsResolveVert,
   localWeatherFrag: _localWeatherFrag,
-  shadowFrag: _shadowFrag,
+  shadowFrag: normalizeShaderLineEndings(_shadowFrag),
   shadowVert: _shadowVert,
-  shadowResolveFrag: _shadowResolveFrag,
+  shadowResolveFrag: normalizeShaderLineEndings(_shadowResolveFrag),
   shadowResolveVert: _shadowResolveVert,
   turbulenceFrag: _turbulenceFrag,
   weatherBakeFrag: _weatherBakeFrag
