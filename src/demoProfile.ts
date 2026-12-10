@@ -31,7 +31,7 @@ export const DEMO_PROFILE = {
   },
   clouds: {
     // 来源：apps/demo/src/main.ts:597（`...DEMO_PROFILE.clouds`，原字面量 `clouds: true`）。
-    // 库缺省 false（不建云 stage）；demo 验收缺省开启，?clouds=0 关闭（整段不创建）。
+    // 启用体积云时传给 stage 的选项。Demo 通过 ?clouds=1 启用。
     clouds: true
   },
   // 来源：apps/demo/src/main.ts:318-321 的 moonRadianceDefault 基准。

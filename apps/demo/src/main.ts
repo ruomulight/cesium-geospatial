@@ -532,13 +532,8 @@ async function main(): Promise<void> {
       }
     }
 
-    // phase3 体积云 M2 主 raymarch：clouds 默认开启（2026-09-03 拍板；?clouds=0 关闭）→
-    // loadWeatherTextures + createCloudsStage
-    // （CloudsPass custom Primitive pass=VOXELS + MRT + cloudsBuffer overlay 接 atmosphere 链尾）。
-    // 验收 URL：?mode=atmosphere（裸 URL 即有云；相机移动稳定 ECEF 密切球；
-    // 零回归——?clouds=0 时 createCloudsStage 不调用，atmosphere 链完全不变）。
-    // 失败不阻断（weather .bin fetch 失败 → console.warn 跳过，atmosphere 照常）。
-    if (!skipAtmosphere && getString('clouds') !== '0') {
+    // 仅在 ?clouds=1 时加载天气纹理并创建体积云 stage。
+    if (!skipAtmosphere && getString('clouds') === '1') {
       try {
         const weather = await loadWeatherTextures(
           context as Parameters<typeof loadWeatherTextures>[0],
