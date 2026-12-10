@@ -16,6 +16,7 @@ export interface AtmosphereLUTs {
 }
 
 export interface LoadAtmosphereLUTsOptions {
+  signal?: AbortSignal
   /**
    * 是否加载 8MB 的 higher_order_scattering.bin（默认 true）。
    * 只在 `clouds: false` 时传 false（spec §7.5：装云就必须加载——lightShafts 是质量档
@@ -63,8 +64,8 @@ function contentTypeOf(res: Response): string {
  * 取回 LUT 资产并校验精确字节数（spec §7.4）。
  * `r.ok` 挡不住 Vite dev / SPA fallback 的 200 text/html——必须看长度。
  */
-async function fetchLut(url: string, expectedBytes: number): Promise<ArrayBuffer> {
-  const res = await fetch(url)
+async function fetchLut(url: string, expectedBytes: number, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const res = await (signal ? fetch(url, { signal }) : fetch(url))
   if (!res.ok) {
     throw new Error(`资产请求失败：${url}（HTTP ${res.status}）`)
   }
@@ -84,18 +85,22 @@ export async function loadAtmosphereLUTs(
   options: LoadAtmosphereLUTsOptions = {}
 ): Promise<AtmosphereLUTs> {
   const loadHigherOrderScattering = options.higherOrderScattering !== false
+  const { signal } = options
+  signal?.throwIfAborted()
   const [tBuf, sBuf, iBuf, hBuf] = await Promise.all([
-    fetchLut(joinUrl(baseUrl, 'transmittance.bin'), LUT_BYTES.transmittance),
-    fetchLut(joinUrl(baseUrl, 'scattering.bin'), LUT_BYTES.scattering),
-    fetchLut(joinUrl(baseUrl, 'irradiance.bin'), LUT_BYTES.irradiance),
+    fetchLut(joinUrl(baseUrl, 'transmittance.bin'), LUT_BYTES.transmittance, signal),
+    fetchLut(joinUrl(baseUrl, 'scattering.bin'), LUT_BYTES.scattering, signal),
+    fetchLut(joinUrl(baseUrl, 'irradiance.bin'), LUT_BYTES.irradiance, signal),
     // 不加载时不发起请求（省 8MB 下载 + 显存）
     loadHigherOrderScattering
       ? fetchLut(
           joinUrl(baseUrl, 'higher_order_scattering.bin'),
-          LUT_BYTES.higher_order_scattering
+          LUT_BYTES.higher_order_scattering,
+          signal
         )
       : Promise.resolve(undefined)
   ])
+  signal?.throwIfAborted()
   return {
     transmittance: createLUT2D(
       context,

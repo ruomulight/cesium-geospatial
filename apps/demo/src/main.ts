@@ -36,6 +36,7 @@ import {
 import { createSkyStage } from './SkyStage'
 import { createDepthDebugStage } from './DepthDebugStage'
 import { createCloudsSpike } from './CloudsSpikeMRT'
+import { updateDemoNavigation } from './demoNavigation'
 // 月面纹理加载/合成走根包共享实现（产品与 demo 同一份，避免逻辑漂移）
 import { loadMoonTextures } from '../../../src/moonTexture'
 // demo 验收档单一来源（spec §8.4）：URL 参数全部在 profile 之上覆盖，产品 install 复用同一份
@@ -114,6 +115,13 @@ async function setupIonImageryTerrain(viewer: Viewer, token: string): Promise<vo
 }
 
 async function main(): Promise<void> {
+  const requestedMode = getString('mode') ?? 'atmosphere'
+  const mode = requestedMode === 'atmosphere' || requestedMode === 'atmosphere-system' ||
+    requestedMode === 'hillaire' || requestedMode === 'sky'
+    ? requestedMode
+    : 'depth'
+  updateDemoNavigation(mode)
+
   // ion token 早设（Viewer 构造前；虽 baseLayer:false 不触发默认 Bing，terrain 仍需）
   const ionToken = resolveIonToken()
   if (ionToken.length > 0) {
@@ -153,9 +161,6 @@ async function main(): Promise<void> {
   if (scene.skyAtmosphere != null) scene.skyAtmosphere.show = false
   if (scene.sun != null) scene.sun.show = false
   if (scene.moon != null) scene.moon.show = false
-
-  // 主分支默认 atmosphere（2026-09-03 拍板——裸 URL 即主体验）；?mode=sky|depth 保留作回归对照。
-  const mode = getString('mode') ?? 'atmosphere'
 
   // URL time / camera：所有 mode 共享（time 决定太阳方向，camera 决定初始视角）。
   // 此前只在 atmosphere 分支解析，导致 sky/depth 对照时相机不到目标位置。
@@ -220,6 +225,7 @@ async function main(): Promise<void> {
       '',
       `${location.pathname}${location.search}#camera=${lon},${lat},${h},${heading},${pitch}`
     )
+    updateDemoNavigation(mode)
   })
 
   // 瓦片缓存诊断（用户假设：黑带/透明与 ion 影像地形瓦片回收相关）。
@@ -942,6 +948,21 @@ async function main(): Promise<void> {
       const spike = createCloudsSpike(scene, cloudsSpike)
       ;(window as unknown as { __cloudsSpike?: unknown }).__cloudsSpike = spike
     }
+  } else if (mode === 'atmosphere-system' || mode === 'hillaire') {
+    const { AtmosphereSystem } = await import('@cesium-geospatial/hillaire')
+    scene.backgroundColor = Color.BLACK
+    scene.globe.baseColor = Color.fromCssColorString('#3a3a3a')
+    const atmosphere = new AtmosphereSystem(viewer, {
+      model: mode === 'hillaire' ? 'hillaire' : 'bruneton',
+      lutUrl: '/luts'
+    })
+    window.addEventListener('pagehide', (event) => {
+      if (event.persisted) return
+      atmosphere.destroy()
+      viewer.destroy()
+    })
+    await atmosphere.ready
+    await setupIonImageryTerrain(viewer, ionToken)
   } else if (mode === 'sky') {
     // 回归对照：Phase 0 SkyStage（对数深度保持 false）
     scene.logarithmicDepthBuffer = false
@@ -956,10 +977,17 @@ async function main(): Promise<void> {
     const debug = getNumber('debug') ?? 0
     scene.postProcessStages.add(createSkyStage(scene, luts, debug))
   } else {
-    // depth 调试分支（mode==='depth' 或其他）
+    // depth 调试分支。
     scene.logarithmicDepthBuffer = false
     scene.postProcessStages.add(createDepthDebugStage())
   }
 }
 
-main().catch(err => console.error('[phase1]', err))
+main().catch(err => {
+  console.error('[demo]', err)
+  const error = document.getElementById('demo-error')
+  if (error) {
+    error.textContent = '演示加载失败，请刷新或切换到其他演示。'
+    error.hidden = false
+  }
+})

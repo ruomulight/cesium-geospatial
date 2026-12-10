@@ -59,6 +59,9 @@ importers:
       '@cesium-geospatial/core':
         specifier: workspace:*
         version: link:../../packages/cesium-core
+      '@cesium-geospatial/hillaire':
+        specifier: workspace:*
+        version: link:../../packages/cesium-hillaire
       '@petamoriken/float16':
         specifier: ^3.9.3
         version: 3.9.3
@@ -124,6 +127,22 @@ importers:
         version: 6.4.3(@types/node@20.19.43)(terser@5.51.2)(tsx@4.23.8)
       vitest:
         specifier: ^4.1.0
+        version: 4.1.10(@types/node@20.19.43)(vite@6.4.3(@types/node@20.19.43)(terser@5.51.2)(tsx@4.23.8))
+
+  packages/cesium-hillaire:
+    dependencies:
+      '@cesium-geospatial/core':
+        specifier: workspace:*
+        version: link:../cesium-core
+    devDependencies:
+      cesium:
+        specifier: ^1.143.0
+        version: 1.143.0
+      typescript:
+        specifier: ^5.9.2
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.10
         version: 4.1.10(@types/node@20.19.43)(vite@6.4.3(@types/node@20.19.43)(terser@5.51.2)(tsx@4.23.8))
 
 packages:

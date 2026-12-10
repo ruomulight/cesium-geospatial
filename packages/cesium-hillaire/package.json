@@ -1,0 +1,23 @@
+{
+  "name": "@cesium-geospatial/hillaire",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@cesium-geospatial/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "cesium": ">=1.143.0 <2.0.0"
+  },
+  "devDependencies": {
+    "cesium": "^1.143.0",
+    "typescript": "^5.9.2",
+    "vitest": "^4.1.10"
+  }
+}

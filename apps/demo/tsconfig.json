@@ -8,7 +8,8 @@
     // 故与根 tsconfig.json 同源映射到包源码（与 node_modules 软链目标一致）。
     "paths": {
       "@cesium-geospatial/core": ["../../packages/cesium-core/src/index.ts"],
-      "@cesium-geospatial/clouds": ["../../packages/cesium-clouds/src/index.ts"]
+      "@cesium-geospatial/clouds": ["../../packages/cesium-clouds/src/index.ts"],
+      "@cesium-geospatial/hillaire": ["../../packages/cesium-hillaire/src/index.ts"]
     }
   },
   "include": ["src"]
