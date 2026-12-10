@@ -126,7 +126,7 @@ echo 'VITE_ION_TOKEN=你的token' > apps/demo/.env.local
 pnpm dev          # 启动 demo（= pnpm --filter demo dev）
 ```
 
-浏览器打开 <http://localhost:5173> 即是主体验：`mode=atmosphere` 默认显示完整大气，体积云和帧率角标默认关闭。回归对照用 `?mode=sky`（Phase 0 天空）/ `?mode=depth`（深度调试），开启体积云 `?clouds=1`，帧率角标 `?fps=1`。
+浏览器打开 <http://localhost:5173> 即是主体验：`mode=atmosphere` 默认显示完整大气，体积云默认关闭，帧率角标在 Hillaire 模式默认开启（其他模式 `?fps=1`）。回归对照用 `?mode=sky`（Phase 0 天空）/ `?mode=depth`（深度调试），开启体积云 `?clouds=1`。
 
 > 渲染异常排查提示：多次热更新后如出现画面异常（云位置偏移、颜色错乱等），先清 vite 缓存再判断——`pkill -f vite && rm -rf apps/demo/node_modules/.vite && pnpm dev`。
 
@@ -181,7 +181,7 @@ http://localhost:5173/?clouds=1&time=2026-08-28T17:30:00Z&camera=-80.6057,64.519
 | `play` / `speed` | 时间流动**默认开、正常速度**（太阳/云演化/平流按真实流速持续变化，2026-09-03 拍板）；`play=0` 冻结，`speed=N` 调倍率（如 `speed=60` = 1 秒 1 分钟延时）。确定性验收用 `?time=` 钉初值 + `?play=0` 冻结 |
 | `camera` | 初始视角 `lon,lat,height,heading,pitch`（角度制；heading/pitch 可省略，默认 0/-90） |
 | `ionToken` | URL 传 Cesium ion token（优先级低于 `.env.local` 的 `VITE_ION_TOKEN`） |
-| `fps=1` | 开启右上角帧率/帧时显示（**默认关**） |
+| `fps` | Hillaire 默认 **1**（右上角 ms/帧 + FPS，`?fps=0` 关闭）；其他模式默认 0，`?fps=1` 开启 |
 
 ### Hillaire 演示环境（`?mode=hillaire`）
 

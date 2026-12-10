@@ -186,11 +186,13 @@ async function main(): Promise<void> {
   // scene.globe.tilesLoaded / 触发截帧。不改任何渲染行为，仅挂全局引用。
   ;(window as unknown as { __viewer?: Viewer }).__viewer = viewer
 
-  // FPS 显示（性能优化 Phase 0 基线工具）：默认关闭（2026-09-03 拍板——验收角标非产品形态，
-  // 裸 URL 不再常驻右上角）；?fps=1 开启（ms/帧 + FPS）。覆盖所有 mode（大气/sky/depth 通用）。
+  // FPS 显示（性能优化 Phase 0 基线工具）：Hillaire 演示默认开启（右上角 ms/帧 + FPS，
+  // ?fps=0 关闭）；其他 mode 维持默认关（2026-09-03 拍板——验收角标非产品形态），
+  // ?fps=1 显式开启。覆盖所有 mode（大气/sky/depth 通用）。
   // 注意：只给整体帧率；各 PostProcessStage（atmosphere/tonemap/lensflare/depthTemporal）
   // 的 GPU 细分计时需 Chrome DevTools Performance 面板或 EXT_disjoint_timer_query_webgl2。
-  scene.debugShowFramesPerSecond = getString('fps') === '1'
+  const fpsParam = getString('fps')
+  scene.debugShowFramesPerSecond = fpsParam === '0' ? false : (fpsParam === '1' || mode === 'hillaire')
 
   // 非 Hillaire 模式保留 Cesium 自带天空盒/大气/日/月（atmosphere 由后处理接管，
   // 原生对象更多是兜底；sky/depth 分支延续 Phase 0 行为）。Hillaire 由

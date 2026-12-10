@@ -29,6 +29,13 @@ vec2 lutUv(sampler2D lut, vec2 uv) {
   return (clamp(uv, 0.0, 1.0) * (size - 1.0) + 0.5) / size;
 }
 
+// Interleaved Gradient Noise (Jimenez 2014)：纯数学、无纹理采样的屏幕空间噪声。
+// 用于 LUT 亚 texel 抖动，把双线性在 texel 边界的规则条带打散成高频微噪点。
+float interleavedGradientNoise(vec2 pixelCoord) {
+  vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+  return fract(magic.z * fract(dot(pixelCoord, magic.xy)));
+}
+
 vec3 boundaryTransmittance(float radius, float cosine) {
   float rho = sqrt(max(0.0, (radius - GROUND) * (radius + GROUND)));
   float b = max(-rho, radius * cosine);
@@ -163,8 +170,17 @@ in vec2 v_textureCoordinates;
 void aerialSlice(vec2 uv, float slice, out vec3 light, out vec3 throughput) {
   vec2 size = vec2(textureSize(u_aerialView, 0));
   float height = size.y / ${AP_SLICES}.0;
-  vec2 pixel = clamp(uv, 0.0, 1.0) * vec2(size.x - 2.0, height - 1.0) + 0.5;
-  pixel.y += slice * height;
+  // IGN 亚 texel 抖动（±0.5 texel）：把 48×40 气溶胶 LUT 的规则弧形条带
+  // 打散成高频微噪点。纯数学开销，不增加任何纹理采样；硬件 LINEAR 插值不变。
+  float ignX = interleavedGradientNoise(gl_FragCoord.xy);
+  float ignY = interleavedGradientNoise(gl_FragCoord.xy + vec2(5.588238, 13.0));
+  vec2 jitter = clamp(vec2(ignX, ignY) - 0.5, vec2(-0.5), vec2(0.5));
+  vec2 pixel = clamp(uv, 0.0, 1.0) * vec2(size.x - 2.0, height - 1.0) + 0.5 + jitter;
+  // 夹在 light 区 texel 中心范围内，避免抖到 throughput 列或相邻切片。
+  pixel.x = clamp(pixel.x, 0.5, size.x - 1.5);
+  float rowMin = slice * height + 0.5;
+  float rowMax = (slice + 1.0) * height - 0.5;
+  pixel.y = clamp(pixel.y + slice * height, rowMin, rowMax);
   light = texture(u_aerialView, pixel / size).rgb;
   throughput = texture(u_aerialView, vec2(size.x - 0.5, pixel.y) / size).rgb;
 }
@@ -186,11 +202,22 @@ void main() {
   bool hitsGround = surface.x >= 0.0 && surface.y >= surface.x;
   float depth = texture(depthTexture, v_textureCoordinates).r;
   bool hasGeometry = depth < 1.0;
-  if (hitsGround) end = min(end, surface.x);
+  // 全程使用相机相对/大气空间坐标（不重建 ECEF 世界坐标），避免 float32 大数
+  // 精度丢失；地平线用球面交点的 surface.x 钳制，不会因深度误差掉进地下。
+  float depthEnd = 1e9;
   if (hasGeometry) {
     float distance = czm_reverseLogDepthDist(depth, czm_currentFrustum.x, czm_currentFrustum.y);
-    end = min(end, distance * length(scaledDirection) / max(1e-5, -eyeDirection.z));
+    depthEnd = distance * length(scaledDirection) / max(1e-5, -eyeDirection.z);
   }
+  if (hitsGround) {
+    end = min(end, surface.x);
+    // 裸椭球上，瓦片 LOD 会让 depthEnd 比解析球面略近/略远；只有明显更近
+    // （真实地形/山体）才采用深度，避免瓦片缝被气溶胶透视放大成矩形色块。
+    if (depthEnd < surface.x - max(0.05, surface.x * 0.001)) end = min(end, depthEnd);
+  } else if (hasGeometry) {
+    end = min(end, depthEnd);
+  }
+  end = max(0.0, end);
 
   vec3 transmittance;
   vec3 radiance;
@@ -200,15 +227,24 @@ void main() {
     // Avoid filtering across the geometric horizon, where ground occludes the sky.
     float rowCount = float(textureSize(u_skyView, 0).y);
     uv.y = min(uv.y, (floor(rowCount * 0.5) - 1.0) / (rowCount - 1.0));
-    radiance = texture(u_skyView, lutUv(u_skyView, uv)).rgb;
+    // 天空 LUT 同样做 ±0.5 texel 的 IGN 抖动，消除暗部渐变的等值线弧。
+    vec2 skySize = vec2(textureSize(u_skyView, 0));
+    float skyIgnX = interleavedGradientNoise(gl_FragCoord.xy + vec2(11.0, 3.0));
+    float skyIgnY = interleavedGradientNoise(gl_FragCoord.xy + vec2(23.0, 7.0));
+    vec2 skyJitter = (vec2(skyIgnX, skyIgnY) - 0.5) / skySize;
+    vec2 skyUv = clamp(lutUv(u_skyView, uv) + skyJitter, vec2(0.5) / skySize, vec2(1.0) - vec2(0.5) / skySize);
+    radiance = texture(u_skyView, skyUv).rgb;
     transmittance = boundaryTransmittance(length(origin), dot(up, ray));
   } else if (u_aerialReady && end >= 0.0 && end <= ${AP_RANGE_KM}.0 && (hasGeometry || hitsGround)) {
     float slice = sqrt(end / ${AP_RANGE_KM}.0) * ${AP_SLICES - 1}.0;
+    // 距离方向 ±0.5 切片抖动；直接积分权重仍用未抖动值，避免末端闪烁。
+    float sliceIgn = interleavedGradientNoise(gl_FragCoord.xy + vec2(37.0, 17.0)) - 0.5;
+    float sliceDithered = clamp(slice + sliceIgn, 0.0, ${AP_SLICES - 1}.0);
     vec3 light0, light1, trans0, trans1;
-    aerialSlice(uv, floor(slice), light0, trans0);
-    aerialSlice(uv, ceil(slice), light1, trans1);
-    radiance = mix(light0, light1, fract(slice));
-    transmittance = mix(trans0, trans1, fract(slice));
+    aerialSlice(uv, floor(sliceDithered), light0, trans0);
+    aerialSlice(uv, ceil(sliceDithered), light1, trans1);
+    radiance = mix(light0, light1, fract(sliceDithered));
+    transmittance = mix(trans0, trans1, fract(sliceDithered));
     // Match the direct path continuously across the last two depth planes.
     float directWeight = smoothstep(${AP_SLICES - 3}.0, ${AP_SLICES - 1}.0, slice);
     if (directWeight > 0.0) {

@@ -1,7 +1,8 @@
 import { FullscreenPass } from '@cesium-geospatial/core'
 import {
   BoundingRectangle, Cartesian2, Cartesian3, Framebuffer, JulianDate, Matrix3, PixelDatatype, PixelFormat,
-  RenderState, SceneMode, Simon1994PlanetaryPositions, Texture, Transforms, type Context, type Scene
+  RenderState, Sampler, SceneMode, Simon1994PlanetaryPositions, Texture, TextureMagnificationFilter,
+  TextureMinificationFilter, Transforms, type Context, type Scene
 } from 'cesium'
 import type { AtmosphereParameters } from '../core/AtmosphereParameters'
 import { GROUND_RADIUS, TOP_RADIUS } from '../models/hillaire/atmosphereMedium'
@@ -23,10 +24,19 @@ export function createHillaireViewCache(scene: Scene, context: Context, paramete
   const timer = parameters.quality === 'adaptive' ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null
   let pending: WebGLQuery | null = null
 
+  // 显式 LINEAR：LUT 采样依赖硬件双线性插值（零额外采样成本）。
+  const lutSampler = new Sampler({
+    minificationFilter: TextureMinificationFilter.LINEAR,
+    magnificationFilter: TextureMagnificationFilter.LINEAR
+  })
+
   function createTarget(volume: boolean, width: number, planeHeight: number) {
     const textureWidth = volume ? width + 1 : width
     const height = planeHeight * (volume ? AP_SLICES : 1)
-    const texture = new Texture({ context, width: textureWidth, height, pixelFormat: PixelFormat.RGBA, pixelDatatype: datatype })
+    const texture = new Texture({
+      context, width: textureWidth, height, pixelFormat: PixelFormat.RGBA, pixelDatatype: datatype,
+      sampler: lutSampler
+    })
     let framebuffer: Framebuffer | undefined
     try {
       framebuffer = new Framebuffer({ context, colorTextures: [texture], destroyAttachments: false })
