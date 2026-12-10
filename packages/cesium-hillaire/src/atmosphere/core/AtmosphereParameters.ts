@@ -49,8 +49,8 @@ export function resolveAtmosphereParameters(options: AtmosphereOptions): Atmosph
     renderer: options.renderer ?? 'post-process',
     quality: options.quality ?? 'fixed',
     cache: Object.freeze({
-      skyView: options.cache?.skyView ?? false,
-      aerialPerspective: options.cache?.aerialPerspective ?? false,
+      skyView: options.cache?.skyView ?? options.model === 'hillaire',
+      aerialPerspective: options.cache?.aerialPerspective ?? options.model === 'hillaire',
       temporal: options.cache?.temporal ?? options.model !== 'hillaire'
     }),
     resolution,

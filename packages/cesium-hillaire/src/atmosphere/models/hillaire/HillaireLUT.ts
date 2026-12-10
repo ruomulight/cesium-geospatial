@@ -1,4 +1,4 @@
-import { GROUND_RADIUS, HORIZON_DISTANCE, MIE_EXTINCTION, MIE_SCATTERING, OZONE, RAYLEIGH, TOP_RADIUS, density, distanceToTop } from './atmosphereMedium'
+import { GROUND_RADIUS, HORIZON_DISTANCE, MIE_EXTINCTION, MIE_SCATTERING, OZONE, RAYLEIGH, SUN_ANGULAR_RADIUS, TOP_RADIUS, density, distanceToTop } from './atmosphereMedium'
 
 export interface AtmosphereLut {
   readonly width: number
@@ -25,7 +25,7 @@ function createLut(width: number, height: number, evaluate: (u: number, v: numbe
 }
 
 export function buildTransmittanceLut(): AtmosphereLut {
-  return createLut(128, 48, (u, v) => {
+  return createLut(256, 64, (u, v) => {
     const rho = HORIZON_DISTANCE * v
     const radius = Math.hypot(rho, GROUND_RADIUS)
     const minimum = TOP_RADIUS - radius
@@ -41,7 +41,8 @@ export function buildTransmittanceLut(): AtmosphereLut {
       opticalDepth[1] += mie * step
       opticalDepth[2] += ozone * step
     }
-    return RAYLEIGH.map((coefficient, c) => Math.exp(-(
+    // Encode sqrt(T) to retain twilight transmittance near zero in RGBA8.
+    return RAYLEIGH.map((coefficient, c) => Math.exp(-0.5 * (
       coefficient * opticalDepth[0] + MIE_EXTINCTION * opticalDepth[1] + OZONE[c] * opticalDepth[2]
     )))
   })
@@ -49,12 +50,16 @@ export function buildTransmittanceLut(): AtmosphereLut {
 
 function sampleSun(lut: AtmosphereLut, radius: number, cosine: number, rgb: number[]): void {
   const rho = Math.sqrt(Math.max(0, (radius - GROUND_RADIUS) * (radius + GROUND_RADIUS)))
-  if (cosine < -rho / radius) {
+  const horizon = -rho / radius
+  const halfWidth = SUN_ANGULAR_RADIUS * GROUND_RADIUS / radius
+  const fraction = Math.min(1, Math.max(0, (cosine - horizon + halfWidth) / (2 * halfWidth)))
+  if (fraction === 0) {
     rgb.fill(0)
     return
   }
   const minimum = TOP_RADIUS - radius
-  const u = (distanceToTop(radius, cosine) - minimum) / (rho + HORIZON_DISTANCE - minimum)
+  const visible = fraction * fraction * (3 - 2 * fraction)
+  const u = (distanceToTop(radius, Math.max(cosine, horizon)) - minimum) / (rho + HORIZON_DISTANCE - minimum)
   const x = Math.min(1, Math.max(0, u)) * (lut.width - 1)
   const y = Math.min(1, rho / HORIZON_DISTANCE) * (lut.height - 1)
   const ix = Math.floor(x)
@@ -66,7 +71,7 @@ function sampleSun(lut: AtmosphereLut, radius: number, cosine: number, rgb: numb
   for (let c = 0; c < 3; c++) {
     const lower = lut.pixels[(iy * lut.width + ix) * 4 + c] * (1 - px) + lut.pixels[(iy * lut.width + nextX) * 4 + c] * px
     const upper = lut.pixels[(nextY * lut.width + ix) * 4 + c] * (1 - px) + lut.pixels[(nextY * lut.width + nextX) * 4 + c] * px
-    rgb[c] = (lower * (1 - py) + upper * py) / 255
+    rgb[c] = visible * ((lower * (1 - py) + upper * py) / 255) ** 2
   }
 }
 

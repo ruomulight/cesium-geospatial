@@ -1,5 +1,6 @@
 // Distances are in kilometers and the coefficients are per kilometer.
 export const GROUND_RADIUS = 6360
+export const SUN_ANGULAR_RADIUS = 0.004675
 export const TOP_RADIUS = 6460
 export const RAYLEIGH = [0.005802, 0.013558, 0.0331] as const
 export const OZONE = [0.00065, 0.001881, 0.000085] as const

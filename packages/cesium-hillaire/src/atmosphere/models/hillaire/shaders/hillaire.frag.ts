@@ -1,19 +1,10 @@
 import { LOG_DEPTH_GLSL } from '@cesium-geospatial/core'
-import { GROUND_RADIUS, HORIZON_DISTANCE, MIE_EXTINCTION, MIE_SCATTERING, OZONE, RAYLEIGH, TOP_RADIUS } from '../atmosphereMedium'
+import { GROUND_RADIUS, HORIZON_DISTANCE, MIE_EXTINCTION, MIE_SCATTERING, OZONE, RAYLEIGH, SUN_ANGULAR_RADIUS, TOP_RADIUS } from '../atmosphereMedium'
 
-export const hillaireFragmentShader = `
-uniform sampler2D colorTexture;
-uniform sampler2D depthTexture;
+const scatteringGLSL = `
 uniform sampler2D u_transmittance;
 uniform sampler2D u_multipleScattering;
 uniform bool u_useMultipleScattering;
-uniform bool u_drawSun;
-uniform bool u_drawMoon;
-uniform vec3 u_worldToAtmosphere;
-in vec2 v_textureCoordinates;
-
-${LOG_DEPTH_GLSL}
-
 const float GROUND = ${GROUND_RADIUS}.0;
 const float TOP = ${TOP_RADIUS}.0;
 const float HORIZON = ${HORIZON_DISTANCE};
@@ -24,10 +15,13 @@ const vec3 OZONE = vec3(${OZONE.join(', ')});
 vec2 sphereInterval(vec3 origin, vec3 ray, float sphereRadius) {
   float b = dot(origin, ray);
   float radius = length(origin);
-  float discriminant = b * b - (radius - sphereRadius) * (radius + sphereRadius);
+  float impact = length(cross(origin, ray));
+  float discriminant = (sphereRadius - impact) * (sphereRadius + impact);
   if (discriminant < 0.0) return vec2(1.0, -1.0);
   float root = sqrt(discriminant);
-  return vec2(-b - root, -b + root);
+  float farRoot = -b + root;
+  float nearRoot = b < 0.0 ? (radius - sphereRadius) * (radius + sphereRadius) / max(1e-8, farRoot) : -b - root;
+  return vec2(nearRoot, farRoot);
 }
 
 vec2 lutUv(sampler2D lut, vec2 uv) {
@@ -35,14 +29,21 @@ vec2 lutUv(sampler2D lut, vec2 uv) {
   return (clamp(uv, 0.0, 1.0) * (size - 1.0) + 0.5) / size;
 }
 
-vec3 sunTransmittance(float radius, float cosine) {
+vec3 boundaryTransmittance(float radius, float cosine) {
   float rho = sqrt(max(0.0, (radius - GROUND) * (radius + GROUND)));
-  if (cosine < -rho / radius) return vec3(0.0);
-  float b = radius * cosine;
+  float b = max(-rho, radius * cosine);
   float minimum = TOP - radius;
   float distance = -b + sqrt(max(0.0, b * b + minimum * (TOP + radius)));
   vec2 uv = vec2((distance - minimum) / (rho + HORIZON - minimum), rho / HORIZON);
-  return texture(u_transmittance, lutUv(u_transmittance, uv)).rgb;
+  vec3 encoded = texture(u_transmittance, lutUv(u_transmittance, uv)).rgb;
+  return encoded * encoded;
+}
+
+vec3 sunTransmittance(float radius, float cosine) {
+  float horizon = -sqrt(max(0.0, (radius - GROUND) * (radius + GROUND))) / radius;
+  float disk = ${SUN_ANGULAR_RADIUS} * GROUND / radius;
+  float visible = smoothstep(horizon - disk, horizon + disk, cosine);
+  return visible * boundaryTransmittance(radius, cosine);
 }
 
 vec3 multipleScattering(float height, float sunCosine) {
@@ -50,6 +51,122 @@ vec3 multipleScattering(float height, float sunCosine) {
   vec2 uv = vec2(sunCosine * 0.5 + 0.5, height / (TOP - GROUND));
   vec3 encoded = texture(u_multipleScattering, lutUv(u_multipleScattering, uv)).rgb;
   return encoded * encoded;
+}
+
+
+float horizonAngle(float radius) {
+  float rho = sqrt(max(0.0, (radius - GROUND) * (radius + GROUND)));
+  return acos(clamp(-rho / radius, -1.0, 1.0));
+}
+
+// Relative solar azimuth and a quadratic zenith mapping concentrate detail at the horizon.
+vec2 viewUv(vec3 up, vec3 ray, vec3 sun, float horizon) {
+  float zenith = acos(clamp(dot(up, ray), -1.0, 1.0));
+  vec3 horizontalRay = ray - up * dot(up, ray);
+  vec3 horizontalSun = sun - up * dot(up, sun);
+  float azimuth = dot(horizontalRay, horizontalSun) / max(1e-8, length(horizontalRay) * length(horizontalSun));
+  float signedZenith = zenith - horizon;
+  return vec2(sqrt(clamp(0.5 - 0.5 * azimuth, 0.0, 1.0)),
+    0.5 + 0.5 * sign(signedZenith) * sqrt(abs(signedZenith) / (signedZenith > 0.0 ? PI - horizon : horizon)));
+}
+
+vec3 integrate(vec3 origin, vec3 ray, vec3 sun, float start, float end, float maxSamples,
+               bool outside, out vec3 transmittance) {
+  float cosine = dot(ray, sun);
+  float cosineSquared = cosine * cosine;
+  float phaseR = 3.0 * (1.0 + cosineSquared) / (16.0 * PI);
+  const float g = 0.8;
+  float phaseM = 3.0 * (1.0 - g * g) * (1.0 + cosineSquared) /
+    (8.0 * PI * (2.0 + g * g) * pow(max(0.001, 1.0 + g * g - 2.0 * g * cosine), 1.5));
+  transmittance = vec3(1.0);
+  vec3 radiance = vec3(0.0);
+
+  if (end > start) {
+    int samples = int(mix(8.0, maxSamples, clamp((end - start) / 120.0, 0.0, 1.0)));
+    float pathLength = end - start;
+
+    float previous = start;
+    for (int i = 0; i < samples; ++i) {
+      float fraction = float(i + 1) / float(samples);
+      float next = start + pathLength * (outside ? (1.0 - (1.0 - fraction) * (1.0 - fraction)) : fraction * fraction);
+      vec3 samplePosition = origin + ray * (0.5 * (previous + next));
+      float radius = clamp(length(samplePosition), GROUND, TOP);
+      float height = radius - GROUND;
+      float sunCosine = dot(samplePosition, sun) / radius;
+      vec3 rayleigh = RAYLEIGH * exp(-height / 8.0);
+      float mieDensity = exp(-height / 1.2);
+      float mie = ${MIE_SCATTERING} * mieDensity;
+      vec3 extinction = rayleigh + ${MIE_EXTINCTION} * mieDensity +
+        OZONE * max(0.0, 1.0 - abs(height - 25.0) / 15.0);
+      vec3 segment = exp(-extinction * (next - previous));
+      vec3 source = sunTransmittance(radius, sunCosine) * (rayleigh * phaseR + mie * phaseM) +
+        multipleScattering(height, sunCosine) * (rayleigh + mie);
+      vec3 tau = extinction * (next - previous);
+      vec3 weight = mix((1.0 - segment) / max(extinction, vec3(1e-12)),
+        (next - previous) * (1.0 - 0.5 * tau), lessThan(tau, vec3(0.001)));
+      radiance += transmittance * source * weight;
+      transmittance *= segment;
+      previous = next;
+    }
+  }
+
+  return radiance;
+}
+`
+
+// Pack depth planes in a vertical atlas. Each plane is filtered within its own texel centers.
+export const AP_SLICES = 32
+export const AP_RANGE_KM = 128
+
+export function buildViewLutShader(volume: boolean): string {
+  return `${scatteringGLSL}
+uniform vec2 u_planeSize;
+uniform float u_radius;
+uniform float u_solarCosine;
+uniform float u_maxSamples;
+void main() {
+  vec2 pixel = gl_FragCoord.xy - 0.5;
+  float slice = floor(pixel.y / u_planeSize.y);
+  vec2 uv = vec2(min(pixel.x, u_planeSize.x - 1.0), mod(pixel.y, u_planeSize.y)) / (u_planeSize - 1.0);
+  float horizon = horizonAngle(u_radius);
+  float y = uv.y * 2.0 - 1.0;
+  float zenith = horizon + y * abs(y) * (y > 0.0 ? PI - horizon : horizon);
+  float cosAzimuth = 1.0 - 2.0 * uv.x * uv.x;
+  vec3 ray = vec3(sin(zenith) * cosAzimuth, sin(zenith) * sqrt(max(0.0, 1.0 - cosAzimuth * cosAzimuth)), cos(zenith));
+  vec3 sun = vec3(sqrt(max(0.0, 1.0 - u_solarCosine * u_solarCosine)), 0.0, u_solarCosine);
+  vec3 origin = vec3(0.0, 0.0, u_radius);
+  float end = sphereInterval(origin, ray, TOP).y;
+  vec2 ground = sphereInterval(origin, ray, GROUND);
+  if (ground.x >= 0.0 && ground.y >= ground.x) end = min(end, ground.x);
+  ${volume ? `end = min(end, ${AP_RANGE_KM}.0 * pow(slice / ${AP_SLICES - 1}.0, 2.0));` : ''}
+  vec3 throughput;
+  vec3 light = integrate(origin, ray, sun, 0.0, end, u_maxSamples, false, throughput);
+  // Extinction is independent of solar azimuth. One extra column per slice
+  // stores RGB transmittance for every zenith angle, including at sunset.
+  out_FragColor = vec4(${volume ? 'pixel.x >= u_planeSize.x ? throughput : light' : 'light'}, 1.0);
+}`
+}
+
+export const hillaireFragmentShader = `${scatteringGLSL}
+${LOG_DEPTH_GLSL}
+uniform sampler2D colorTexture;
+uniform highp sampler2D depthTexture;
+uniform sampler2D u_skyView;
+uniform sampler2D u_aerialView;
+uniform bool u_skyReady;
+uniform bool u_aerialReady;
+uniform bool u_drawSun;
+uniform bool u_drawMoon;
+uniform vec3 u_worldToAtmosphere;
+in vec2 v_textureCoordinates;
+
+void aerialSlice(vec2 uv, float slice, out vec3 light, out vec3 throughput) {
+  vec2 size = vec2(textureSize(u_aerialView, 0));
+  float height = size.y / ${AP_SLICES}.0;
+  vec2 pixel = clamp(uv, 0.0, 1.0) * vec2(size.x - 2.0, height - 1.0) + 0.5;
+  pixel.y += slice * height;
+  light = texture(u_aerialView, pixel / size).rgb;
+  throughput = texture(u_aerialView, vec2(size.x - 0.5, pixel.y) / size).rgb;
 }
 
 void main() {
@@ -75,41 +192,36 @@ void main() {
     end = min(end, distance * length(scaledDirection) / max(1e-5, -eyeDirection.z));
   }
 
-  float cosine = dot(ray, sun);
-  float cosineSquared = cosine * cosine;
-  float phaseR = 3.0 * (1.0 + cosineSquared) / (16.0 * PI);
-  const float g = 0.8;
-  float phaseM = 3.0 * (1.0 - g * g) * (1.0 + cosineSquared) /
-    (8.0 * PI * (2.0 + g * g) * pow(max(0.001, 1.0 + g * g - 2.0 * g * cosine), 1.5));
-  vec3 transmittance = vec3(1.0);
-  vec3 radiance = vec3(0.0);
-
-  if (end > start) {
-    const int samples = 24;
-    float pathLength = end - start;
-    bool crossesLimb = atmosphere.x > 0.0 && !hitsGround && !hasGeometry;
-    float previous = start;
-    for (int i = 0; i < samples; ++i) {
-      float fraction = float(i + 1) / float(samples);
-      float next = start + pathLength * (crossesLimb ? fraction : fraction * fraction);
-      vec3 samplePosition = origin + ray * (0.5 * (previous + next));
-      float radius = clamp(length(samplePosition), GROUND, TOP);
-      float height = radius - GROUND;
-      float sunCosine = dot(samplePosition, sun) / radius;
-      vec3 rayleigh = RAYLEIGH * exp(-height / 8.0);
-      float mieDensity = exp(-height / 1.2);
-      float mie = ${MIE_SCATTERING} * mieDensity;
-      vec3 extinction = rayleigh + ${MIE_EXTINCTION} * mieDensity +
-        OZONE * max(0.0, 1.0 - abs(height - 25.0) / 15.0);
-      vec3 segment = exp(-extinction * (next - previous));
-      vec3 source = sunTransmittance(radius, sunCosine) * (rayleigh * phaseR + mie * phaseM) +
-        multipleScattering(height, sunCosine) * (rayleigh + mie);
-      radiance += transmittance * source * (1.0 - segment) / max(extinction, vec3(1e-8));
-      transmittance *= segment;
-      previous = next;
+  vec3 transmittance;
+  vec3 radiance;
+  vec3 up = normalize(origin);
+  vec2 uv = viewUv(up, ray, sun, horizonAngle(length(origin)));
+  if (u_skyReady && !hitsGround && !hasGeometry) {
+    // Avoid filtering across the geometric horizon, where ground occludes the sky.
+    float rowCount = float(textureSize(u_skyView, 0).y);
+    uv.y = min(uv.y, (floor(rowCount * 0.5) - 1.0) / (rowCount - 1.0));
+    radiance = texture(u_skyView, lutUv(u_skyView, uv)).rgb;
+    transmittance = boundaryTransmittance(length(origin), dot(up, ray));
+  } else if (u_aerialReady && end >= 0.0 && end <= ${AP_RANGE_KM}.0 && (hasGeometry || hitsGround)) {
+    float slice = sqrt(end / ${AP_RANGE_KM}.0) * ${AP_SLICES - 1}.0;
+    vec3 light0, light1, trans0, trans1;
+    aerialSlice(uv, floor(slice), light0, trans0);
+    aerialSlice(uv, ceil(slice), light1, trans1);
+    radiance = mix(light0, light1, fract(slice));
+    transmittance = mix(trans0, trans1, fract(slice));
+    // Match the direct path continuously across the last two depth planes.
+    float directWeight = smoothstep(${AP_SLICES - 3}.0, ${AP_SLICES - 1}.0, slice);
+    if (directWeight > 0.0) {
+      vec3 directTrans;
+      vec3 directLight = integrate(origin, ray, sun, start, end, 40.0, false, directTrans);
+      radiance = mix(radiance, directLight, directWeight);
+      transmittance = mix(transmittance, directTrans, directWeight);
     }
+  } else {
+    radiance = integrate(origin, ray, sun, start, end, 40.0, atmosphere.x > 0.0, transmittance);
   }
 
+  float cosine = dot(ray, sun);
   vec3 background = pow(max(vec3(0.0), sceneColor.rgb), vec3(2.2));
   if (!hasGeometry && !hitsGround) {
     float sunEdge = max(1e-7, fwidth(cosine));

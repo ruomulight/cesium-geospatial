@@ -7,6 +7,17 @@ function createScene(): Scene {
 }
 
 describe('AtmosphereSystem', () => {
+  it('leaves the native sky active when the Hillaire depth texture is unavailable', async () => {
+    const scene = Object.assign(createScene(), {
+      context: { webgl2: true, depthTexture: false },
+      skyAtmosphere: { show: true }
+    })
+    const system = new AtmosphereSystem(scene, { model: 'hillaire' })
+    await expect(system.ready).rejects.toThrow('depth texture')
+    expect(scene.skyAtmosphere.show).toBe(true)
+    system.destroy()
+  })
+
   it('selects the requested pair and frees the scene for a new system after destroy', async () => {
     const scene = createScene()
     const release = vi.fn()

@@ -157,10 +157,12 @@ async function main(): Promise<void> {
 
   // 通用：隐藏 Cesium 自带天空盒/大气/日/月（atmosphere 模式由后处理接管；
   // sky/depth 分支延续 Phase 0 行为）
-  if (scene.skyBox != null) scene.skyBox.show = false
-  if (scene.skyAtmosphere != null) scene.skyAtmosphere.show = false
-  if (scene.sun != null) scene.sun.show = false
-  if (scene.moon != null) scene.moon.show = false
+  if (mode !== 'hillaire') {
+    if (scene.skyBox != null) scene.skyBox.show = true
+    if (scene.skyAtmosphere != null) scene.skyAtmosphere.show = true;
+    if (scene.sun != null) scene.sun.show = true;
+    if (scene.moon != null) scene.moon.show = true;
+  }
 
   // URL time / camera：所有 mode 共享（time 决定太阳方向，camera 决定初始视角）。
   // 此前只在 atmosphere 分支解析，导致 sky/depth 对照时相机不到目标位置。
@@ -954,6 +956,9 @@ async function main(): Promise<void> {
     scene.globe.baseColor = Color.fromCssColorString('#3a3a3a')
     const atmosphere = new AtmosphereSystem(viewer, {
       model: mode === 'hillaire' ? 'hillaire' : 'bruneton',
+      quality: mode === 'hillaire' && getString('quality') === 'adaptive' ? 'adaptive' : 'fixed',
+      cache: mode === 'hillaire' && getString('viewLuts') === '0'
+        ? { skyView: false, aerialPerspective: false } : undefined,
       lutUrl: '/luts'
     })
     window.addEventListener('pagehide', (event) => {
@@ -961,7 +966,17 @@ async function main(): Promise<void> {
       atmosphere.destroy()
       viewer.destroy()
     })
-    await atmosphere.ready
+    try {
+      await atmosphere.ready
+    } catch (error) {
+      if (mode !== 'hillaire') throw error
+      console.warn('[hillaire] 初始化失败，使用 Cesium 原生大气', error)
+      const notice = document.getElementById('demo-error')
+      if (notice) {
+        notice.textContent = '当前使用 Cesium 原生大气。'
+        notice.hidden = false
+      }
+    }
     await setupIonImageryTerrain(viewer, ionToken)
   } else if (mode === 'sky') {
     // 回归对照：Phase 0 SkyStage（对数深度保持 false）

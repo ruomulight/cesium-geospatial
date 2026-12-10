@@ -6,18 +6,21 @@ import type { AtmosphereLut } from '../models/hillaire/HillaireLUT'
 import type { HillaireResources } from '../models/hillaire/HillaireModel'
 import { GROUND_RADIUS } from '../models/hillaire/atmosphereMedium'
 import { hillaireFragmentShader } from '../models/hillaire/shaders'
+import { createHillaireViewCache } from '../cache/HillaireViewCache'
 
 export const hillairePostProcessRenderer: AtmosphereRenderer<Scene, HillaireResources> = {
   id: 'post-process',
-  validate(scene, { quality, cache, resolution }) {
+  validate(scene, { cache, resolution }) {
     assertGlobeScene(scene)
-    if (quality === 'adaptive' || cache.skyView || cache.aerialPerspective || cache.temporal ||
-        Object.values(resolution).some(scale => scale !== 1)) {
-      throw new Error('Hillaire post-process uses fixed quality and full-resolution ray integration')
+    const caps = getSceneContext(scene) as { webgl2: boolean; depthTexture: boolean }
+    if (!caps.webgl2 || !caps.depthTexture) throw new Error('Hillaire requires WebGL 2 and a depth texture')
+    if (cache.temporal || resolution.clouds !== 1) {
+      throw new Error('Temporal accumulation and cloud rendering are unavailable in the Hillaire atmosphere pass')
     }
   },
 
-  attach(scene, { luts }, { lighting, toneMapping }) {
+  attach(scene, { luts }, parameters) {
+    const { lighting, toneMapping } = parameters
     const context = getSceneContext(scene)
     const restore = takeOverAtmosphereScene(scene)
     const textures: Texture[] = []
@@ -25,6 +28,7 @@ export const hillairePostProcessRenderer: AtmosphereRenderer<Scene, HillaireReso
     let pipeline: PostProcessStageComposite | undefined
     let stopMorph: (() => void) | undefined
     let finishMorph: (() => void) | undefined
+    let viewCache: ReturnType<typeof createHillaireViewCache> | undefined
 
     function upload(lut: AtmosphereLut): Texture {
       const texture = new Texture({
@@ -51,6 +55,7 @@ export const hillairePostProcessRenderer: AtmosphereRenderer<Scene, HillaireReso
         }
       } finally {
         try {
+          viewCache?.destroy()
           for (const texture of textures) {
             if (!texture.isDestroyed()) texture.destroy()
           }
@@ -64,14 +69,19 @@ export const hillairePostProcessRenderer: AtmosphereRenderer<Scene, HillaireReso
       const transmittance = upload(luts.transmittance)
       const multipleScattering = luts.multipleScattering ? upload(luts.multipleScattering) : transmittance
       const worldToAtmosphere = Cartesian3.multiplyByScalar(scene.globe.ellipsoid.oneOverRadii, GROUND_RADIUS, new Cartesian3())
+      const media = {
+        u_transmittance: () => transmittance, u_multipleScattering: () => multipleScattering,
+        u_useMultipleScattering: () => luts.multipleScattering !== undefined
+      }
+      const datatype = resolvePostHdrDatatype(scene)
+      viewCache = createHillaireViewCache(scene, context, parameters, worldToAtmosphere, media, datatype, transmittance)
       passes.push(new PostProcessStage({
         name: 'hillaire-scattering',
         fragmentShader: hillaireFragmentShader,
-        pixelDatatype: resolvePostHdrDatatype(scene),
+        pixelDatatype: datatype,
         uniforms: {
-          u_transmittance: () => transmittance,
-          u_multipleScattering: () => multipleScattering,
-          u_useMultipleScattering: luts.multipleScattering !== undefined,
+          ...media,
+          ...viewCache.uniforms,
           u_drawSun: lighting.sun,
           u_drawMoon: lighting.moon,
           u_worldToAtmosphere: worldToAtmosphere
