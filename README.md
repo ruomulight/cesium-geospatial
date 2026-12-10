@@ -175,13 +175,23 @@ http://localhost:5173/?clouds=1&time=2026-08-28T17:30:00Z&camera=-80.6057,64.519
 
 | 参数 | 说明 |
 |---|---|
-| `mode` | `atmosphere`（完整大气+云主分支，**默认**）/ `sky`（Phase 0 天空对照）/ `depth`（深度调试） |
+| `mode` | `atmosphere`（完整大气+云主分支，**默认**）/ `atmosphere-system`（Bruneton 管线）/ `hillaire`（Hillaire 2020 管线）/ `sky`（Phase 0 天空对照）/ `depth`（深度调试） |
 | `clouds` | 体积云开关，**默认关闭**（`clouds=1` 开启，仅在 atmosphere 模式生效） |
 | `time` | ISO8601 时间，决定太阳方向（昼夜、太阳高度角）。例：`2026-08-28T17:30:00Z` |
 | `play` / `speed` | 时间流动**默认开、正常速度**（太阳/云演化/平流按真实流速持续变化，2026-09-03 拍板）；`play=0` 冻结，`speed=N` 调倍率（如 `speed=60` = 1 秒 1 分钟延时）。确定性验收用 `?time=` 钉初值 + `?play=0` 冻结 |
 | `camera` | 初始视角 `lon,lat,height,heading,pitch`（角度制；heading/pitch 可省略，默认 0/-90） |
 | `ionToken` | URL 传 Cesium ion token（优先级低于 `.env.local` 的 `VITE_ION_TOKEN`） |
 | `fps=1` | 开启右上角帧率/帧时显示（**默认关**） |
+
+### Hillaire 演示环境（`?mode=hillaire`）
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `skyBox` | 1 | 星空天空盒。Hillaire 接管层默认关闭 Cesium 天空盒，接管完成后重新打开（夜空可见星点，白天星点被大气透射衰减）；`skyBox=0` 回到纯 Hillaire 天空 |
+| `sun` / `moon` | 1 | Hillaire 散射 pass 解析绘制的日盘/月盘（不叠加 Cesium 日/月 billboard，避免双影）；`sun=0` / `moon=0` 分别关闭 |
+| `imagery` / `terrain` | 1 | 卫星影像 / 真实地形。有 ion token 时优先 Cesium World Imagery/Terrain；**无 token 时自动回退 Esri World Imagery（卫星）+ WorldElevation3D（地形）**，Hillaire 演示不再裸 globe |
+| `basemap` | 自动 | `basemap=ion` 强制只走 ion（无 token 时保持裸 globe，用于对照） |
+| `timeline` | Hillaire 1 / 其他 0 | 底部时间轴 + 左下角播放控件（播放/暂停/变速）。Hillaire 演示默认打开（拖动即可观察太阳/月亮/大气随 clock 变化，`?timeline=0` 关闭）；其余模式需 `?timeline=1` 显式开启，避免污染确定性截图/性能门禁基线 |
 
 ### 大气调节
 

@@ -5,6 +5,8 @@ import {
   Viewer,
   SceneMode,
   Ion,
+  ArcGisMapServerImageryProvider,
+  ArcGISTiledElevationTerrainProvider,
   Cartesian3,
   Cartesian4,
   Color,
@@ -13,7 +15,9 @@ import {
   Texture,
   createWorldImageryAsync,
   createWorldTerrainAsync,
-  type Context
+  type Context,
+  type ImageryProvider,
+  type TerrainProvider
 } from 'cesium'
 import {
   loadAtmosphereLUTs,
@@ -69,20 +73,36 @@ function resolveIonToken(): string {
 }
 
 /**
- * 接 ion 全球影像+地形。失败（无 token / 网络 / 资产无权）→ fallback 裸 globe，
- * console.warn 不阻断（atmosphere 后处理不依赖底图，仍可验收天空/大气）。
- */
-/**
- * 【2026-10-26】带重试的 ion 装配。
+ * 接全球影像+地形。优先 Cesium ion；`publicFallback` 模式（Hillaire 验收）在无 token
+ * 或 ion 失败时回退 Esri 公开服务——World Imagery 卫星影像 + WorldElevation3D 地形，
+ * 无需 token，保证 Hillaire 演示始终有卫星底图与真实地形。
+ * 其余模式维持原行为：无 token/失败 → 裸 globe，console.warn 不阻断
+ * （atmosphere 后处理不依赖底图，仍可验收天空/大气）。
  *
- * 根因：ion 初始化是一次性的，而本机网络走 fake-IP 代理（api.cesium.com → 198.18.x.x），
- * **会间歇性连不上**（同一端点 curl 时而 000 超时、时而 200）。启动时撞上那一下失败
- * 就直接回退裸 globe 且永不恢复 = 用户看到的「影像/地形不见了」。
+ * URL 开关：?imagery=0 关影像，?terrain=0 关地形，?basemap=ion 强制只走 ion。
  *
- * 处置：影像/地形各自最多重试 3 次（0.8s/1.6s 退避）。全部失败才回退，并打 warn。
+ * 【2026-10-26】带重试的 ion 装配：ion 初始化是一次性的，而本机网络走 fake-IP 代理
+ * （api.cesium.com → 198.18.x.x），**会间歇性连不上**（同一端点 curl 时而 000 超时、
+ * 时而 200）。启动时撞上那一下失败就直接回退裸 globe 且永不恢复 = 用户看到的
+ * 「影像/地形不见了」。处置：影像/地形各自最多重试 3 次（0.8s/1.6s 退避），
+ * 全部失败才回退并打 warn。
  */
-async function setupIonImageryTerrain(viewer: Viewer, token: string): Promise<void> {
-  if (token.length === 0) {
+const ESRI_WORLD_IMAGERY_URL =
+  'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
+const ESRI_WORLD_ELEVATION_URL =
+  'https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer'
+
+async function setupIonImageryTerrain(
+  viewer: Viewer,
+  token: string,
+  options: { publicFallback?: boolean } = {}
+): Promise<void> {
+  const imageryEnabled = getString('imagery') !== '0'
+  const terrainEnabled = getString('terrain') !== '0'
+  const ionOnly = getString('basemap') === 'ion'
+  const allowPublic = options.publicFallback === true && !ionOnly
+  if (!imageryEnabled && !terrainEnabled) return
+  if (token.length === 0 && !allowPublic) {
     console.warn('[phase1] ion 不可用，用裸 globe')
     return
   }
@@ -97,20 +117,34 @@ async function setupIonImageryTerrain(viewer: Viewer, token: string): Promise<vo
     }
     return undefined
   }
-  // 影像
-  const imagery = await retry('ion 影像加载', () => createWorldImageryAsync())
-  if (imagery != null) {
-    viewer.imageryLayers.removeAll()
-    viewer.imageryLayers.addImageryProvider(imagery)
-  } else {
-    console.warn('[phase1] ion 影像加载失败（已重试 3 次），fallback 裸 globe')
+  // 影像：ion 优先；无 token / ion 失败且允许公开回退时用 Esri World Imagery（卫星）。
+  if (imageryEnabled) {
+    let imagery: ImageryProvider | undefined
+    if (token.length > 0) imagery = await retry('ion 影像加载', () => createWorldImageryAsync())
+    if (imagery == null && allowPublic) {
+      imagery = await retry('Esri 卫星影像加载', () =>
+        ArcGisMapServerImageryProvider.fromUrl(ESRI_WORLD_IMAGERY_URL))
+    }
+    if (imagery != null) {
+      viewer.imageryLayers.removeAll()
+      viewer.imageryLayers.addImageryProvider(imagery)
+    } else {
+      console.warn('[phase1] 影像加载失败，fallback 裸 globe')
+    }
   }
-  // 地形
-  const terrain = await retry('ion 地形加载', () => createWorldTerrainAsync())
-  if (terrain != null) {
-    viewer.terrainProvider = terrain
-  } else {
-    console.warn('[phase1] ion 地形加载失败（已重试 3 次），fallback 椭球地形')
+  // 地形：同上。
+  if (terrainEnabled) {
+    let terrain: TerrainProvider | undefined
+    if (token.length > 0) terrain = await retry('ion 地形加载', () => createWorldTerrainAsync())
+    if (terrain == null && allowPublic) {
+      terrain = await retry('Esri 地形加载', () =>
+        ArcGISTiledElevationTerrainProvider.fromUrl(ESRI_WORLD_ELEVATION_URL))
+    }
+    if (terrain != null) {
+      viewer.terrainProvider = terrain
+    } else {
+      console.warn('[phase1] 地形加载失败，fallback 椭球地形')
+    }
   }
 }
 
@@ -138,8 +172,11 @@ async function main(): Promise<void> {
     homeButton: false,
     sceneModePicker: false,
     navigationHelpButton: false,
-    animation: false,
-    timeline: false,
+    // 时间轴 + 播放控件：Hillaire 演示默认打开（太阳/月亮/大气随 clock 变化，便于拖动/
+    // 暂停/变速观察）；其余模式默认关闭（保持确定性截图/性能门禁基线干净），?timeline=1
+    // 显式开启，Hillaire 下 ?timeline=0 可关闭。两者共用同一开关。
+    animation: mode === 'hillaire' ? getString('timeline') !== '0' : getString('timeline') === '1',
+    timeline: mode === 'hillaire' ? getString('timeline') !== '0' : getString('timeline') === '1',
     fullscreenButton: false,
     sceneMode: SceneMode.SCENE3D
   })
@@ -155,8 +192,9 @@ async function main(): Promise<void> {
   // 的 GPU 细分计时需 Chrome DevTools Performance 面板或 EXT_disjoint_timer_query_webgl2。
   scene.debugShowFramesPerSecond = getString('fps') === '1'
 
-  // 通用：隐藏 Cesium 自带天空盒/大气/日/月（atmosphere 模式由后处理接管；
-  // sky/depth 分支延续 Phase 0 行为）
+  // 非 Hillaire 模式保留 Cesium 自带天空盒/大气/日/月（atmosphere 由后处理接管，
+  // 原生对象更多是兜底；sky/depth 分支延续 Phase 0 行为）。Hillaire 由
+  // takeOverAtmosphereScene 关闭这些对象，接管完成后再单独恢复天空盒（见 hillaire 分支）。
   if (mode !== 'hillaire') {
     if (scene.skyBox != null) scene.skyBox.show = true
     if (scene.skyAtmosphere != null) scene.skyAtmosphere.show = true;
@@ -959,6 +997,11 @@ async function main(): Promise<void> {
       quality: mode === 'hillaire' && getString('quality') === 'adaptive' ? 'adaptive' : 'fixed',
       cache: mode === 'hillaire' && getString('viewLuts') === '0'
         ? { skyView: false, aerialPerspective: false } : undefined,
+      // 太阳/月亮由 Hillaire 散射 pass 解析绘制（?sun=0 / ?moon=0 可分别关闭）。
+      lighting: {
+        sun: getString('sun') !== '0',
+        moon: getString('moon') !== '0'
+      },
       lutUrl: '/luts'
     })
     window.addEventListener('pagehide', (event) => {
@@ -977,7 +1020,15 @@ async function main(): Promise<void> {
         notice.hidden = false
       }
     }
-    await setupIonImageryTerrain(viewer, ionToken)
+    // Hillaire 接管层默认关闭 Cesium 天空盒（天空由散射 pass 绘制）。演示需要星空
+    // 天空盒：接管完成后重新打开（?skyBox=0 关闭）。太阳/月亮仍由散射 pass 解析绘制，
+    // 避免与 Cesium 日/月 billboard 重复。地表背景来自 colorTexture，故星空会被
+    // 大气透射率自然衰减。
+    if (mode === 'hillaire' && getString('skyBox') !== '0' && scene.skyBox != null) {
+      scene.skyBox.show = true
+    }
+    // 影像+地形：无 ion token 时回退 Esri 公开卫星影像/地形（?imagery=0 / ?terrain=0 关闭）。
+    await setupIonImageryTerrain(viewer, ionToken, { publicFallback: mode === 'hillaire' })
   } else if (mode === 'sky') {
     // 回归对照：Phase 0 SkyStage（对数深度保持 false）
     scene.logarithmicDepthBuffer = false
