@@ -218,7 +218,7 @@ async function main(): Promise<void> {
   viewer.clock.multiplier = getNumber('speed') ?? 1
 
   // URL camera：lon,lat,height,heading,pitch（角度制，人类可读）；heading/pitch 可省略
-  const cameraStr = getString('camera')
+  const cameraStr = new URLSearchParams(location.hash.slice(1)).get('camera') ?? getString('camera')
   if (cameraStr != null && cameraStr.length > 0) {
     const parts = cameraStr.split(',').map(s => Number(s.trim()))
     const lon = parts[0]

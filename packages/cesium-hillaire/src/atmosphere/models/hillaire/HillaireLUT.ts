@@ -24,17 +24,33 @@ function createLut(width: number, height: number, evaluate: (u: number, v: numbe
   return { width, height, pixels }
 }
 
+// Match the view shader's sampling density for both rising and descending rays.
+function segmentBoundaries(distance: number, radialProjection: number, steps: number) {
+  const closest = Math.max(0, Math.min(distance, -radialProjection))
+  const first = -Math.sqrt(closest)
+  const span = Math.sqrt(distance - closest) - first
+  return (index: number) => {
+    if (index === steps) return distance
+    const s = first + span * (index / steps)
+    return closest + s * Math.abs(s)
+  }
+}
+
 export function buildTransmittanceLut(): AtmosphereLut {
   return createLut(256, 64, (u, v) => {
     const rho = HORIZON_DISTANCE * v
-    const radius = Math.hypot(rho, GROUND_RADIUS)
+    const radius = Math.min(TOP_RADIUS, Math.hypot(rho, GROUND_RADIUS))
     const minimum = TOP_RADIUS - radius
     const distance = minimum + u * (rho + HORIZON_DISTANCE - minimum)
     const cosine = distance === 0 ? 1 : (minimum * (TOP_RADIUS + radius) - distance ** 2) / (2 * radius * distance)
     const opticalDepth = [0, 0, 0]
-    const step = distance / 48
+    const boundary = segmentBoundaries(distance, radius * cosine, 48)
+    let start = 0
     for (let index = 0; index < 48; index++) {
-      const t = (index + 0.5) * step
+      const end = boundary(index + 1)
+      const step = end - start
+      const t = (start + end) * 0.5
+      start = end
       const height = Math.max(0, Math.sqrt(radius ** 2 + t * (t + 2 * radius * cosine)) - GROUND_RADIUS)
       const [rayleigh, mie, ozone] = density(height)
       opticalDepth[0] += rayleigh * step
@@ -100,11 +116,12 @@ export function buildMultipleScatteringLut(transmittance: AtmosphereLut): Atmosp
       const hitsGround = b < 0 && groundDisc >= 0
       const distance = hitsGround ? -b - Math.sqrt(groundDisc) : distanceToTop(radius, direction.z)
       const raySunCosine = direction.z * sunZ + direction.x * sunX
+      const boundary = segmentBoundaries(distance, b, stepCount)
+      let end = 0
       throughput.fill(1)
       for (let index = 0; index < stepCount; index++) {
-        // Quadratic segments concentrate samples in the lower atmosphere.
-        const start = distance * (index / stepCount) ** 2
-        const end = distance * ((index + 1) / stepCount) ** 2
+        const start = end
+        end = boundary(index + 1)
         const t = (start + end) * 0.5
         const sampleRadius = Math.sqrt(radius ** 2 + t * (t + 2 * b))
         const [rayleigh, mie, ozone] = density(Math.max(0, sampleRadius - GROUND_RADIUS))

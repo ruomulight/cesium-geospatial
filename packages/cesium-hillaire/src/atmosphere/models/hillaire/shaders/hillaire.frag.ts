@@ -2,8 +2,8 @@ import { LOG_DEPTH_GLSL } from '@cesium-geospatial/core'
 import { GROUND_RADIUS, HORIZON_DISTANCE, MIE_EXTINCTION, MIE_SCATTERING, OZONE, RAYLEIGH, SUN_ANGULAR_RADIUS, TOP_RADIUS } from '../atmosphereMedium'
 
 const scatteringGLSL = `
-uniform sampler2D u_transmittance;
-uniform sampler2D u_multipleScattering;
+uniform highp sampler2D u_transmittance;
+uniform highp sampler2D u_multipleScattering;
 uniform bool u_useMultipleScattering;
 const float GROUND = ${GROUND_RADIUS}.0;
 const float TOP = ${TOP_RADIUS}.0;
@@ -24,16 +24,9 @@ vec2 sphereInterval(vec3 origin, vec3 ray, float sphereRadius) {
   return vec2(nearRoot, farRoot);
 }
 
-vec2 lutUv(sampler2D lut, vec2 uv) {
+vec2 lutUv(highp sampler2D lut, vec2 uv) {
   vec2 size = vec2(textureSize(lut, 0));
   return (clamp(uv, 0.0, 1.0) * (size - 1.0) + 0.5) / size;
-}
-
-// Interleaved Gradient Noise (Jimenez 2014)：纯数学、无纹理采样的屏幕空间噪声。
-// 用于 LUT 亚 texel 抖动，把双线性在 texel 边界的规则条带打散成高频微噪点。
-float interleavedGradientNoise(vec2 pixelCoord) {
-  vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
-  return fract(magic.z * fract(dot(pixelCoord, magic.xy)));
 }
 
 vec3 boundaryTransmittance(float radius, float cosine) {
@@ -78,7 +71,7 @@ vec2 viewUv(vec3 up, vec3 ray, vec3 sun, float horizon) {
 }
 
 vec3 integrate(vec3 origin, vec3 ray, vec3 sun, float start, float end, float maxSamples,
-               bool outside, out vec3 transmittance) {
+               out vec3 transmittance) {
   float cosine = dot(ray, sun);
   float cosineSquared = cosine * cosine;
   float phaseR = 3.0 * (1.0 + cosineSquared) / (16.0 * PI);
@@ -89,14 +82,20 @@ vec3 integrate(vec3 origin, vec3 ray, vec3 sun, float start, float end, float ma
   vec3 radiance = vec3(0.0);
 
   if (end > start) {
-    int samples = int(mix(8.0, maxSamples, clamp((end - start) / 120.0, 0.0, 1.0)));
     float pathLength = end - start;
-
-    float previous = start;
-    for (int i = 0; i < samples; ++i) {
-      float fraction = float(i + 1) / float(samples);
-      float next = start + pathLength * (outside ? (1.0 - (1.0 - fraction) * (1.0 - fraction)) : fraction * fraction);
-      vec3 samplePosition = origin + ray * (0.5 * (previous + next));
+    float sampleCount = mix(8.0, maxSamples, clamp(pathLength / 120.0, 0.0, 1.0));
+    vec3 entry = origin + ray * start;
+    // Concentrate samples at the densest point, including tangent rays from orbit.
+    // Signed square-root distance gives the same distribution on either side of it.
+    float closest = clamp(-dot(entry, ray), 0.0, pathLength);
+    float first = -sqrt(closest);
+    float last = sqrt(pathLength - closest);
+    float previous = 0.0;
+    for (int i = 0; float(i) < sampleCount; ++i) {
+      float fraction = min(float(i + 1) / sampleCount, 1.0);
+      float s = mix(first, last, fraction);
+      float next = fraction == 1.0 ? pathLength : clamp(closest + s * abs(s), previous, pathLength);
+      vec3 samplePosition = entry + ray * (0.5 * (previous + next));
       float radius = clamp(length(samplePosition), GROUND, TOP);
       float height = radius - GROUND;
       float sunCosine = dot(samplePosition, sun) / radius;
@@ -147,7 +146,7 @@ void main() {
   if (ground.x >= 0.0 && ground.y >= ground.x) end = min(end, ground.x);
   ${volume ? `end = min(end, ${AP_RANGE_KM}.0 * pow(slice / ${AP_SLICES - 1}.0, 2.0));` : ''}
   vec3 throughput;
-  vec3 light = integrate(origin, ray, sun, 0.0, end, u_maxSamples, false, throughput);
+  vec3 light = integrate(origin, ray, sun, 0.0, end, u_maxSamples, throughput);
   // Extinction is independent of solar azimuth. One extra column per slice
   // stores RGB transmittance for every zenith angle, including at sunset.
   out_FragColor = vec4(${volume ? 'pixel.x >= u_planeSize.x ? throughput : light' : 'light'}, 1.0);
@@ -156,12 +155,12 @@ void main() {
 
 export const hillaireFragmentShader = `${scatteringGLSL}
 ${LOG_DEPTH_GLSL}
-uniform sampler2D colorTexture;
+uniform highp sampler2D colorTexture;
 uniform highp sampler2D depthTexture;
-uniform sampler2D u_skyView;
-uniform sampler2D u_aerialView;
-uniform bool u_skyReady;
-uniform bool u_aerialReady;
+uniform highp sampler2D u_skyView;
+uniform highp sampler2D u_aerialView;
+uniform float u_skyWeight;
+uniform float u_aerialWeight;
 uniform bool u_drawSun;
 uniform bool u_drawMoon;
 uniform vec3 u_worldToAtmosphere;
@@ -170,17 +169,8 @@ in vec2 v_textureCoordinates;
 void aerialSlice(vec2 uv, float slice, out vec3 light, out vec3 throughput) {
   vec2 size = vec2(textureSize(u_aerialView, 0));
   float height = size.y / ${AP_SLICES}.0;
-  // IGN 亚 texel 抖动（±0.5 texel）：把 48×40 气溶胶 LUT 的规则弧形条带
-  // 打散成高频微噪点。纯数学开销，不增加任何纹理采样；硬件 LINEAR 插值不变。
-  float ignX = interleavedGradientNoise(gl_FragCoord.xy);
-  float ignY = interleavedGradientNoise(gl_FragCoord.xy + vec2(5.588238, 13.0));
-  vec2 jitter = clamp(vec2(ignX, ignY) - 0.5, vec2(-0.5), vec2(0.5));
-  vec2 pixel = clamp(uv, 0.0, 1.0) * vec2(size.x - 2.0, height - 1.0) + 0.5 + jitter;
-  // 夹在 light 区 texel 中心范围内，避免抖到 throughput 列或相邻切片。
-  pixel.x = clamp(pixel.x, 0.5, size.x - 1.5);
-  float rowMin = slice * height + 0.5;
-  float rowMax = (slice + 1.0) * height - 0.5;
-  pixel.y = clamp(pixel.y + slice * height, rowMin, rowMax);
+  vec2 pixel = clamp(uv, 0.0, 1.0) * vec2(size.x - 2.0, height - 1.0) + 0.5;
+  pixel.y += slice * height;
   light = texture(u_aerialView, pixel / size).rgb;
   throughput = texture(u_aerialView, vec2(size.x - 0.5, pixel.y) / size).rgb;
 }
@@ -211,50 +201,46 @@ void main() {
   }
   if (hitsGround) {
     end = min(end, surface.x);
-    // 裸椭球上，瓦片 LOD 会让 depthEnd 比解析球面略近/略远；只有明显更近
-    // （真实地形/山体）才采用深度，避免瓦片缝被气溶胶透视放大成矩形色块。
-    if (depthEnd < surface.x - max(0.05, surface.x * 0.001)) end = min(end, depthEnd);
+    // Blend from the analytic ellipsoid to closer scene geometry. At orbital
+    // distances a hard depth tolerance can jump kilometres between adjacent rays.
+    float gap = max(0.0, surface.x - depthEnd);
+    float tolerance = max(0.05, surface.x * 0.001);
+    end = min(end, surface.x - gap * smoothstep(0.5 * tolerance, tolerance, gap));
   } else if (hasGeometry) {
     end = min(end, depthEnd);
   }
   end = max(0.0, end);
 
-  vec3 transmittance;
-  vec3 radiance;
-  vec3 up = normalize(origin);
-  vec2 uv = viewUv(up, ray, sun, horizonAngle(length(origin)));
-  if (u_skyReady && !hitsGround && !hasGeometry) {
-    // Avoid filtering across the geometric horizon, where ground occludes the sky.
-    float rowCount = float(textureSize(u_skyView, 0).y);
-    uv.y = min(uv.y, (floor(rowCount * 0.5) - 1.0) / (rowCount - 1.0));
-    // 天空 LUT 同样做 ±0.5 texel 的 IGN 抖动，消除暗部渐变的等值线弧。
-    vec2 skySize = vec2(textureSize(u_skyView, 0));
-    float skyIgnX = interleavedGradientNoise(gl_FragCoord.xy + vec2(11.0, 3.0));
-    float skyIgnY = interleavedGradientNoise(gl_FragCoord.xy + vec2(23.0, 7.0));
-    vec2 skyJitter = (vec2(skyIgnX, skyIgnY) - 0.5) / skySize;
-    vec2 skyUv = clamp(lutUv(u_skyView, uv) + skyJitter, vec2(0.5) / skySize, vec2(1.0) - vec2(0.5) / skySize);
-    radiance = texture(u_skyView, skyUv).rgb;
-    transmittance = boundaryTransmittance(length(origin), dot(up, ray));
-  } else if (u_aerialReady && end >= 0.0 && end <= ${AP_RANGE_KM}.0 && (hasGeometry || hitsGround)) {
-    float slice = sqrt(end / ${AP_RANGE_KM}.0) * ${AP_SLICES - 1}.0;
-    // 距离方向 ±0.5 切片抖动；直接积分权重仍用未抖动值，避免末端闪烁。
-    float sliceIgn = interleavedGradientNoise(gl_FragCoord.xy + vec2(37.0, 17.0)) - 0.5;
-    float sliceDithered = clamp(slice + sliceIgn, 0.0, ${AP_SLICES - 1}.0);
-    vec3 light0, light1, trans0, trans1;
-    aerialSlice(uv, floor(sliceDithered), light0, trans0);
-    aerialSlice(uv, ceil(sliceDithered), light1, trans1);
-    radiance = mix(light0, light1, fract(sliceDithered));
-    transmittance = mix(trans0, trans1, fract(sliceDithered));
-    // Match the direct path continuously across the last two depth planes.
-    float directWeight = smoothstep(${AP_SLICES - 3}.0, ${AP_SLICES - 1}.0, slice);
-    if (directWeight > 0.0) {
-      vec3 directTrans;
-      vec3 directLight = integrate(origin, ray, sun, start, end, 40.0, false, directTrans);
-      radiance = mix(radiance, directLight, directWeight);
-      transmittance = mix(transmittance, directTrans, directWeight);
+  vec3 transmittance = vec3(1.0);
+  vec3 radiance = vec3(0.0);
+  bool skyPixel = !hitsGround && !hasGeometry;
+  float weight = skyPixel ? u_skyWeight : u_aerialWeight;
+  if (!skyPixel && end > ${AP_RANGE_KM}.0) weight = 0.0;
+  if (weight > 0.0) {
+    vec3 up = normalize(origin);
+    vec2 uv = viewUv(up, ray, sun, horizonAngle(length(origin)));
+    if (skyPixel) {
+      // Avoid filtering across the geometric horizon, where ground occludes the sky.
+      float rowCount = float(textureSize(u_skyView, 0).y);
+      uv.y = min(uv.y, (floor(rowCount * 0.5) - 1.0) / (rowCount - 1.0));
+      radiance = texture(u_skyView, lutUv(u_skyView, uv)).rgb;
+      transmittance = boundaryTransmittance(length(origin), dot(up, ray));
+    } else {
+      float slice = sqrt(end / ${AP_RANGE_KM}.0) * ${AP_SLICES - 1}.0;
+      vec3 light0, light1, trans0, trans1;
+      aerialSlice(uv, floor(slice), light0, trans0);
+      aerialSlice(uv, ceil(slice), light1, trans1);
+      radiance = mix(light0, light1, fract(slice));
+      transmittance = mix(trans0, trans1, fract(slice));
+      // Match the direct path continuously across the last two depth planes.
+      weight *= 1.0 - smoothstep(${AP_SLICES - 3}.0, ${AP_SLICES - 1}.0, slice);
     }
-  } else {
-    radiance = integrate(origin, ray, sun, start, end, 40.0, atmosphere.x > 0.0, transmittance);
+  }
+  if (weight < 1.0) {
+    vec3 directTrans;
+    vec3 directLight = integrate(origin, ray, sun, start, end, 40.0, directTrans);
+    radiance = mix(directLight, radiance, weight);
+    transmittance = mix(directTrans, transmittance, weight);
   }
 
   float cosine = dot(ray, sun);

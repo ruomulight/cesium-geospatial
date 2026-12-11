@@ -45,7 +45,7 @@ describe('buildTonemapFragmentShader（链尾 ToneMapping stage）', () => {
 
   it('声明 colorTexture（Cesium 内建，shader 须显式声明）+ u_debugMode', () => {
     const s = buildTonemapFragmentShader()
-    expect(s).toContain('uniform sampler2D colorTexture')
+    expect(s).toContain('uniform highp sampler2D colorTexture')
     expect(s).toContain('uniform float u_debugMode')
   })
 
@@ -74,7 +74,7 @@ describe('TONEMAP_UNIFORM_NAMES', () => {
 
   it('TONEMAP_UNIFORM_NAMES 与 shader 声明的 uniform 一致（colorTexture 白名单）', () => {
     const s = buildTonemapFragmentShader()
-    const declared = [...s.matchAll(/uniform\s+\w+\s+(\w+)\s*;/g)].map(m => m[1])
+    const declared = [...s.matchAll(/uniform\s+(?:highp\s+)?\w+\s+(\w+)\s*;/g)].map(m => m[1])
     const whitelist = new Set(['colorTexture']) // Cesium 内建
     const expected = declared.filter(n => !whitelist.has(n))
     expect(TONEMAP_UNIFORM_NAMES).toEqual(expected)

@@ -18,7 +18,7 @@
 
 // 内建纹理 uniform（Cesium 提供值，shader 须显式声明）+ debug 同步 uniform。
 const UNIFORMS_GLSL = `
-uniform sampler2D colorTexture;
+uniform highp sampler2D colorTexture;
 uniform float u_debugMode;
 uniform float u_ditherScale;  // display dithering 强度倍率（1.0=phase1 默认 ±1.5/255；与 atmosphere input dithering 同源）
 uniform float u_agxExposure;  // 【2026-10-24】AGX 曝光（参考库 three-geospatial storybook exposure=10；

@@ -18,6 +18,8 @@ export function createHillaireViewCache(scene: Scene, context: Context, paramete
   let radius = GROUND_RADIUS
   let solarAngle = 0
   let maxSamples = 40
+  let lastRadius = NaN
+  let lastAngle = NaN
   let nextTarget = 0
   let removeUpdate: (() => void) | undefined
   const gl = (context as Context & { _gl: WebGL2RenderingContext })._gl
@@ -48,7 +50,7 @@ export function createHillaireViewCache(scene: Scene, context: Context, paramete
         uniformMap: { ...media, u_planeSize: () => size, u_radius: () => radius,
           u_solarCosine: () => Math.cos(solarAngle), u_maxSamples: () => maxSamples }
       })
-      return { texture, framebuffer, pass, radius: NaN, angle: NaN, ready: false }
+      return { texture, framebuffer, pass, radius: NaN, angle: NaN, dirty: true, weight: 0 }
     } catch (error) {
       framebuffer?.destroy()
       texture.destroy()
@@ -88,7 +90,8 @@ export function createHillaireViewCache(scene: Scene, context: Context, paramete
       Cartesian3.multiplyComponents(scene.camera.positionWC, worldScale, up)
       radius = Math.max(GROUND_RADIUS + 0.001, Cartesian3.magnitude(up))
       if (radius >= TOP_RADIUS) {
-        for (const target of targets) target.ready = false
+        for (const target of targets) target.weight = 0
+        lastRadius = NaN
         return
       }
       Cartesian3.normalize(up, up)
@@ -101,10 +104,17 @@ export function createHillaireViewCache(scene: Scene, context: Context, paramete
         solarTime = JulianDate.clone(time, solarTime)
       }
       solarAngle = Math.acos(Math.min(1, Math.max(-1, Cartesian3.dot(up, sun))))
-      for (const target of targets) {
-        target.ready = Math.abs(radius - target.radius) <= 0.003 + 0.001 * (radius - GROUND_RADIUS)
-          && Math.abs(solarAngle - target.angle) <= 0.0003
-      }
+      const radiusTolerance = 0.003 + 0.001 * (radius - GROUND_RADIUS)
+      const relativeChange = (r: number, a: number) => Math.max(
+        Math.abs(radius - r) / radiusTolerance, Math.abs(solarAngle - a) / 0.0003)
+      // One bake per frame. When the view moves farther than both tables can
+      // track, keep the direct path active until consecutive views agree again.
+      const motion = Number.isFinite(lastRadius) ? relativeChange(lastRadius, lastAngle) : 0
+      lastRadius = radius
+      lastAngle = solarAngle
+      const confidence = (change: number) => Math.min(1, Math.max(0, (4 - change) / 3))
+      const motionWeight = confidence(motion)
+      for (const target of targets) target.dirty = !(relativeChange(target.radius, target.angle) <= 1)
 
       if (timer && pending) {
         if (gl.getParameter(timer.GPU_DISJOINT_EXT)) {
@@ -122,14 +132,14 @@ export function createHillaireViewCache(scene: Scene, context: Context, paramete
       for (let i = 0; i < targets.length; i++) {
         const index = (nextTarget + i) % targets.length
         const target = targets[index]
-        if (target.ready) continue
+        if (!target.dirty || motionWeight === 0) continue
         const query = timer && !pending && !gl.getQuery(timer.TIME_ELAPSED_EXT, gl.CURRENT_QUERY) ? gl.createQuery() : null
         if (query) gl.beginQuery(timer.TIME_ELAPSED_EXT, query)
         try {
           target.pass.execute(context)
         } catch (error) {
           disabled = true
-          for (const item of targets) item.ready = false
+          for (const item of targets) item.weight = 0
           console.warn('[hillaire] View LUT bake failed; using direct integration', error)
           return
         } finally {
@@ -140,18 +150,24 @@ export function createHillaireViewCache(scene: Scene, context: Context, paramete
         }
         target.radius = radius
         target.angle = solarAngle
-        target.ready = true
+        target.dirty = false
         nextTarget = (index + 1) % targets.length
-        if (targets.some(other => !other.ready)) scene.requestRender()
         break
       }
+      let needsFrame = false
+      for (const target of targets) {
+        const freshness = Number.isFinite(target.radius) ? confidence(relativeChange(target.radius, target.angle)) : 0
+        // Blend back after a teleport, first bake, or re-entry. Fade to the
+        // orbital marcher over the final kilometre below the atmosphere top.
+        const available = Math.min(freshness, motionWeight, TOP_RADIUS - radius)
+        target.weight = Math.min(available, target.weight + 0.25)
+        needsFrame ||= target.dirty || target.weight < available || motionWeight < 1
+      }
+      if (needsFrame) scene.requestRender()
     })
-    // Publish both views together. A moving camera can invalidate both tables
-    // every frame while the one-bake budget alternates between them.
-    const coherent = () => targets.every(target => target.ready)
     return { destroy, uniforms: {
-      u_skyReady: () => !!sky && coherent(), u_skyView: () => sky?.texture ?? fallbackTexture,
-      u_aerialReady: () => !!aerial && coherent(), u_aerialView: () => aerial?.texture ?? fallbackTexture
+      u_skyWeight: () => sky?.weight ?? 0, u_skyView: () => sky?.texture ?? fallbackTexture,
+      u_aerialWeight: () => aerial?.weight ?? 0, u_aerialView: () => aerial?.texture ?? fallbackTexture
     } }
   } catch (error) {
     destroy()
