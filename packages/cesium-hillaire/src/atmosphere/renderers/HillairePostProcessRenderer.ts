@@ -2,6 +2,7 @@ import { buildTonemapFragmentShader, resolvePostHdrDatatype } from '@cesium-geos
 import { Cartesian3, PixelDatatype, PixelFormat, PostProcessStage, PostProcessStageComposite, SceneMode, Texture, type Scene } from 'cesium'
 import type { AtmosphereRenderer } from '../core/AtmospherePipeline'
 import { assertGlobeScene, getSceneContext, takeOverAtmosphereScene } from '../integration/CesiumSceneAdapter'
+import { attachHillaireGlobeLighting } from '../integration/HillaireGlobeLighting'
 import type { AtmosphereLut } from '../models/hillaire/HillaireLUT'
 import type { HillaireResources } from '../models/hillaire/HillaireModel'
 import { GROUND_RADIUS } from '../models/hillaire/atmosphereMedium'
@@ -29,6 +30,7 @@ export const hillairePostProcessRenderer: AtmosphereRenderer<Scene, HillaireReso
     let stopMorph: (() => void) | undefined
     let finishMorph: (() => void) | undefined
     let viewCache: ReturnType<typeof createHillaireViewCache> | undefined
+    let detachGlobeLighting: (() => void) | undefined
 
     function upload(lut: AtmosphereLut): Texture {
       const texture = new Texture({
@@ -60,12 +62,17 @@ export const hillairePostProcessRenderer: AtmosphereRenderer<Scene, HillaireReso
             if (!texture.isDestroyed()) texture.destroy()
           }
         } finally {
-          restore()
+          try {
+            detachGlobeLighting?.()
+          } finally {
+            restore()
+          }
         }
       }
     }
 
     try {
+      if (lighting.ground) detachGlobeLighting = attachHillaireGlobeLighting(scene.globe)
       const transmittance = upload(luts.transmittance)
       const multipleScattering = luts.multipleScattering ? upload(luts.multipleScattering) : transmittance
       const worldToAtmosphere = Cartesian3.multiplyByScalar(scene.globe.ellipsoid.oneOverRadii, GROUND_RADIUS, new Cartesian3())

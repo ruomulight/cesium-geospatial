@@ -1001,6 +1001,7 @@ async function main(): Promise<void> {
         ? { skyView: false, aerialPerspective: false } : undefined,
       // 太阳/月亮由 Hillaire 散射 pass 解析绘制（?sun=0 / ?moon=0 可分别关闭）。
       lighting: {
+        ground: mode === 'hillaire' && getString('groundLighting') !== '0',
         sun: getString('sun') !== '0',
         moon: getString('moon') !== '0'
       },

@@ -11,6 +11,8 @@ export interface AtmosphereOptions {
   }
   resolution?: Partial<AtmosphereResolution>
   lighting?: {
+    /** Shade the Cesium globe with the Hillaire sun direction when it has no existing lighting or material. */
+    ground?: boolean
     sun?: boolean
     moon?: boolean
     multipleScattering?: boolean
@@ -55,6 +57,7 @@ export function resolveAtmosphereParameters(options: AtmosphereOptions): Atmosph
     }),
     resolution,
     lighting: Object.freeze({
+      ground: options.lighting?.ground ?? options.model === 'hillaire',
       sun: options.lighting?.sun ?? true,
       moon: options.lighting?.moon ?? true,
       multipleScattering: options.lighting?.multipleScattering ?? true
